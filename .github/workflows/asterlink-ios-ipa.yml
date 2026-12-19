@@ -90,10 +90,11 @@ jobs:
           release_tag="ios-${safe_ref}"
           title="AsterLink iOS ${SOURCE_REF} (unsigned)"
           notes="Unsigned ARM64 IPA built by GitHub Actions from https://github.com/z7786/wenxi at ${SOURCE_REF}. Requires Apple signing and a provisioning profile before installation."
-          if gh release view "$release_tag" >/dev/null 2>&1; then
-            gh release upload "$release_tag" dist/* --clobber
+          if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$release_tag" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$release_tag" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$title" \
               --notes "$notes"
