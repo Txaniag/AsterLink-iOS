@@ -1,0 +1,100 @@
+name: Build AsterLink iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "AsterLink upstream tag or commit"
+        required: true
+        default: "v2.2.5+225"
+        type: string
+      publish_release:
+        description: "Attach the IPA and checksums to a GitHub Release"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: asterlink-ios-ipa-${{ github.ref }}-${{ inputs.source_ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      PUB_HOSTED_URL: https://pub.dev
+      FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
+      GOPROXY: https://proxy.golang.org,direct
+      GOTOOLCHAIN: go1.24.7
+    steps:
+      - name: Check out pinned upstream source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: z7786/wenxi
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+
+      - name: Install Flutter, Dart and Go toolchains
+        uses: ./.github/actions/setup
+
+      - name: Cache native iOS compilation
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ~/Library/Caches/go-build
+          key: ios-arm64-go-1.24.7-${{ hashFiles('native/gopeed/go.sum', 'native/gopeed/**/*.go') }}
+          restore-keys: ios-arm64-go-1.24.7-
+
+      - name: Verify source and configure iOS
+        run: |
+          test "$(uname -m)" = arm64
+          python tool/check_public_files.py --staged
+          dart tool/sync_version.dart --check
+          flutter config --no-enable-swift-package-manager
+          xcodebuild -version
+          python -c "from pathlib import Path; p=Path('pubspec.lock'); p.write_text(p.read_text().replace('https://pub.flutter-io.cn', 'https://pub.dev'))"
+
+      - name: Build unsigned iOS device app
+        shell: pwsh
+        run: ./tool/build-ios.ps1 -BuildConfig config/build.community.json
+
+      - name: Inspect and package unsigned IPA
+        run: python tool/package-ios.py
+
+      - name: Stage downloadable files
+        run: |
+          mkdir -p dist
+          cp .local/ios-release-assets/* dist/
+          ls -lh dist
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: asterlink-ios-ipa-${{ inputs.source_ref }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          safe_ref="$(printf '%s' "$SOURCE_REF" | tr -c 'A-Za-z0-9._-' '-')"
+          release_tag="ios-${safe_ref}"
+          title="AsterLink iOS ${SOURCE_REF} (unsigned)"
+          notes="Unsigned ARM64 IPA built by GitHub Actions from https://github.com/z7786/wenxi at ${SOURCE_REF}. Requires Apple signing and a provisioning profile before installation."
+          if gh release view "$release_tag" >/dev/null 2>&1; then
+            gh release upload "$release_tag" dist/* --clobber
+          else
+            gh release create "$release_tag" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "$title" \
+              --notes "$notes"
+          fi
